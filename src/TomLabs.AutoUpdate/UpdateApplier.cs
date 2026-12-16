@@ -11,6 +11,18 @@ namespace TomLabs.AutoUpdate;
 public static class UpdateApplier
 {
     public const string BackupSuffix = ".old";
+
+    /// <summary>
+    /// What a rollback renames the failed build to. It is the running executable, which Windows refuses to delete,
+    /// so the file stays until <see cref="CleanUpAsync"/> removes it after a later healthy start.
+    /// </summary>
+    public const string BrokenSuffix = ".broken";
+
+    /// <summary>
+    /// Passed to every executable the updater starts, after an update and after a rollback alike. It tells the app
+    /// that the process it takes over from is still closing: a single-instance guard has to wait for that one instead
+    /// of giving way to it.
+    /// </summary>
     public const string UpdatedArgument = "--updated";
 
     /// <summary>
@@ -67,24 +79,38 @@ public static class UpdateApplier
             throw;
         }
 
+        return Launch(executablePath, relaunchArguments);
+    }
+
+    /// <summary>Starts the executable that takes over from this process, with <see cref="UpdatedArgument"/>.</summary>
+    internal static Process Launch(string executablePath, string? relaunchArguments)
+    {
         var arguments = string.IsNullOrWhiteSpace(relaunchArguments) ? UpdatedArgument : $"{UpdatedArgument} {relaunchArguments}";
         var start = new ProcessStartInfo(executablePath, arguments)
         {
             UseShellExecute = true,
             WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
         };
-        return Process.Start(start) ?? throw new InvalidOperationException("The updated executable could not be started.");
+        return Process.Start(start) ?? throw new InvalidOperationException($"{executablePath} could not be started.");
     }
 
-    /// <summary>Deletes the <c>.old</c> backup left by a previous update. Safe to call at every start; retries while the old process exits.</summary>
+    /// <summary>
+    /// Deletes the <c>.old</c> backup left by a previous update and the <c>.broken</c> build left by a rollback.
+    /// Safe to call at every start; retries while the old process exits.
+    /// </summary>
     public static async Task CleanUpAsync(string executablePath, CancellationToken cancellationToken = default)
     {
-        var backup = executablePath + BackupSuffix;
-        for (var attempt = 0; attempt < 10 && File.Exists(backup); attempt++)
+        await DeleteWhenReleasedAsync(executablePath + BackupSuffix, cancellationToken).ConfigureAwait(false);
+        await DeleteWhenReleasedAsync(executablePath + BrokenSuffix, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task DeleteWhenReleasedAsync(string path, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < 10 && File.Exists(path); attempt++)
         {
             try
             {
-                File.Delete(backup);
+                File.Delete(path);
                 return;
             }
             catch (IOException)
@@ -104,16 +130,39 @@ public static class UpdateApplier
     /// <summary>True when the previous update left a backup that can be restored.</summary>
     public static bool HasBackup(string executablePath) => File.Exists(executablePath + BackupSuffix);
 
-    /// <summary>Puts the previous executable back (used when a new build fails to start).</summary>
+    /// <summary>True when a rollback left the failed build behind.</summary>
+    internal static bool HasBroken(string executablePath) => File.Exists(executablePath + BrokenSuffix);
+
+    /// <summary>
+    /// Puts the previous executable back (used when a new build fails to start). The failed build is usually the
+    /// process that calls this, so its file may have to stay as <c>.broken</c> until <see cref="CleanUpAsync"/>.
+    /// </summary>
     public static void Rollback(string executablePath)
     {
         var backup = executablePath + BackupSuffix;
         if (!File.Exists(backup)) throw new FileNotFoundException("No previous version to restore.", backup);
-        var broken = executablePath + ".broken";
+        var broken = executablePath + BrokenSuffix;
         if (File.Exists(broken)) File.Delete(broken);
         File.Move(executablePath, broken);
-        File.Move(backup, executablePath);
-        File.Delete(broken);
+        try
+        {
+            File.Move(backup, executablePath);
+        }
+        catch
+        {
+            // Never leave the folder without the executable.
+            File.Move(broken, executablePath);
+            throw;
+        }
+
+        try
+        {
+            File.Delete(broken);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Still running; CleanUpAsync of a later healthy start removes it.
+        }
     }
 
     /// <summary>True when another process runs the very same executable file (the previous build during an update handover).</summary>

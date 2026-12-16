@@ -16,8 +16,8 @@ Self-update for portable .NET desktop apps — no installer, no helper process.
 Both packages are on nuget.org:
 
 ```xml
-<PackageReference Include="TomLabs.AutoUpdate.Avalonia" Version="0.3.2" />  <!-- banner + library -->
-<PackageReference Include="TomLabs.AutoUpdate" Version="0.3.2" />           <!-- library only, no UI -->
+<PackageReference Include="TomLabs.AutoUpdate.Avalonia" Version="0.3.3" />  <!-- banner + library -->
+<PackageReference Include="TomLabs.AutoUpdate" Version="0.3.3" />           <!-- library only, no UI -->
 ```
 
 ```csharp
@@ -94,7 +94,23 @@ fine-grained token with `contents: read` reaches the releases of a private repos
 
 The previous executable stays as `App.exe.old` until the new build reports a healthy start — call
 `Updater.Current?.MarkHealthy()` once the main window is up (or it is assumed after 60 s). If the new
-build dies before that, the next launch restores the previous version automatically.
+build dies before that, the next launch restores the previous version, starts it and ends. The failed build
+stays as `App.exe.broken` until the restored version reports a healthy start.
+
+Both an update and a rollback start the other version with `--updated` while the current process is still
+closing. An app with a single-instance guard has to wait for that process when it sees the argument
+(`UpdateApplier.UpdatedArgument`); a guard that gives way at once can leave no instance running:
+
+```csharp
+using var instance = new Mutex(initiallyOwned: true, @"Local\MyApp", out var first);
+if (!first && !(args.Contains(UpdateApplier.UpdatedArgument) && WaitForThePreviousBuild(instance))) return;
+
+static bool WaitForThePreviousBuild(Mutex instance)
+{
+    try { return instance.WaitOne(TimeSpan.FromSeconds(30)); }
+    catch (AbandonedMutexException) { return true; }   // it ended without releasing the mutex
+}
+```
 
 ## Requirements
 

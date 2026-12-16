@@ -10,5 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\TomLabs.AutoUpdate\TomLabs.AutoUpdate.csproj" />
+    <!-- An app the rollback tests start as a real process; its files are copied to the output folder. -->
+    <ProjectReference Include="..\TomLabs.AutoUpdate.TestApp\TomLabs.AutoUpdate.TestApp.csproj" />
   </ItemGroup>
 </Project>

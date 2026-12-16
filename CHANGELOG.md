@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.3 — 2026-12-16
+
+### Changes
+
+- A rollback no longer calls `UpdateOptions.ExitApplication`; it ends the failed build with `Environment.Exit`. The hook asks a running app to close, but a rollback happens while the app is still starting, so the failed build went on with its startup.
+- The restored version is started with `--updated` and `UpdateOptions.RelaunchArguments`, like an updated one, so a single-instance guard that waits after an update waits after a rollback too.
+- `Updater.RolledBack` is obsolete and always false: a launch that rolls back ends inside `Updater.Start`.
+
+### Bug fixes
+
+- A build that failed to start was replaced by the previous version, but that version was not started ("Rollback guard failed: Access to the path '….exe.broken' is denied") and the failed build crashed soon after. The rollback now restores and starts the previous version in one go.
+- The failed build stayed next to the app as `App.exe.broken`. It is removed at the next healthy start.
+- A rollback that cannot put the previous version back leaves the current executable in place instead of none.
+
 ## 0.3.2 — 2026-09-24
 
 - Added: both packages are published to nuget.org (`TomLabs.AutoUpdate`, `TomLabs.AutoUpdate.Avalonia`) with icon and README; apps reference them as a `PackageReference` instead of a git submodule. A `v*` tag publishes through nuget.org Trusted Publishing.

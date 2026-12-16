@@ -32,8 +32,9 @@ public sealed class Updater : IDisposable
     /// <summary>Why in-place updating is unavailable on this machine (read-only folder, dotnet run, …), or null.</summary>
     public string? DisabledReason { get; private set; }
 
-    /// <summary>True when this launch restored the previous executable because the updated build failed to start.</summary>
-    public bool RolledBack { get; private set; }
+    /// <summary>Always false: a launch that restores the previous executable ends inside <see cref="Start"/>.</summary>
+    [Obsolete("A launch that rolls back ends inside Updater.Start, so no app ever sees this as true.")]
+    public bool RolledBack => false;
 
     private bool _healthy;
 
@@ -92,8 +93,7 @@ public sealed class Updater : IDisposable
         else
             updater.RefreshAvailability();
 
-        if (updater.TryRollbackFailedStart())
-            return updater;
+        updater.RollBackFailedStart();
 
         if (updater.State != UpdateState.Disabled)
             updater.SetState(UpdateState.Idle);
@@ -101,7 +101,7 @@ public sealed class Updater : IDisposable
         return updater;
     }
 
-    /// <summary>True when this process was launched by <see cref="UpdateApplier.Apply"/> to replace the previous build.</summary>
+    /// <summary>True when this process was launched by the updater to take over from another build, after an update or a rollback.</summary>
     public bool WasJustUpdated { get; } =
         Array.Exists(Environment.GetCommandLineArgs(), a => a.Equals(UpdateApplier.UpdatedArgument, StringComparison.OrdinalIgnoreCase));
 
@@ -135,7 +135,8 @@ public sealed class Updater : IDisposable
     }
 
     /// <summary>
-    /// Call once the app is usable (main window shown): removes the previous executable kept as rollback.
+    /// Call once the app is usable (main window shown): removes the previous executable kept as rollback
+    /// and the failed build a rollback left behind.
     /// Without the call the start is treated as healthy after <see cref="UpdateOptions.HealthyAfter"/>.
     /// </summary>
     public void MarkHealthy()
@@ -150,9 +151,10 @@ public sealed class Updater : IDisposable
 
     /// <summary>
     /// A marker is written while a freshly updated build starts and removed by <see cref="MarkHealthy"/>.
-    /// Finding it at the next launch means the previous start never got that far: restore the backup and relaunch.
+    /// Finding it at the next launch means the previous start never got that far: restore the backup, start it and
+    /// end this process.
     /// </summary>
-    private bool TryRollbackFailedStart()
+    private void RollBackFailedStart()
     {
         try
         {
@@ -160,7 +162,10 @@ public sealed class Updater : IDisposable
             if (!hasBackup)
             {
                 TryDelete(StartMarkerPath);
-                return false;
+                // The build that a rollback restored: the failed one could not delete its own running file.
+                if (UpdateApplier.HasBroken(Build.ExecutablePath))
+                    MarkHealthyLater();
+                return;
             }
 
             if (File.Exists(StartMarkerPath) && _options.RollbackOnFailedStart)
@@ -168,23 +173,42 @@ public sealed class Updater : IDisposable
                 Log("The previous start of this build did not complete; restoring the previous version.");
                 TryDelete(StartMarkerPath);
                 UpdateApplier.Rollback(Build.ExecutablePath);
-                RolledBack = true;
-                var start = new System.Diagnostics.ProcessStartInfo(Build.ExecutablePath) { UseShellExecute = true };
-                System.Diagnostics.Process.Start(start);
-                (_options.ExitApplication ?? (() => Environment.Exit(0)))();
-                return true;
+                RelaunchAndExit();
             }
 
             Directory.CreateDirectory(DownloadDirectory);
             File.WriteAllText(StartMarkerPath, Build.Version.ToString());
-            _ = Task.Delay(_options.HealthyAfter, _lifetime.Token).ContinueWith(_ => MarkHealthy(), TaskContinuationOptions.OnlyOnRanToCompletion);
+            MarkHealthyLater();
         }
         catch (Exception ex)
         {
             Log($"Rollback guard failed: {ex.Message}");
         }
-        return false;
     }
+
+    /// <summary>
+    /// The end of a rollback. <see cref="UpdateOptions.ExitApplication"/> is left out on purpose: it asks a running
+    /// app to close, while this one is still starting and would carry on with its startup. A single-file build must
+    /// not do that, because it loads assemblies from its own path, where the other version lies by now.
+    /// </summary>
+    private void RelaunchAndExit()
+    {
+        try
+        {
+            UpdateApplier.Launch(Build.ExecutablePath, _options.RelaunchArguments);
+        }
+        catch (Exception ex)
+        {
+            Log($"The previous version is back but could not be started: {ex.Message}");
+        }
+        finally
+        {
+            Environment.Exit(0);
+        }
+    }
+
+    private void MarkHealthyLater() =>
+        _ = Task.Delay(_options.HealthyAfter, _lifetime.Token).ContinueWith(_ => MarkHealthy(), TaskContinuationOptions.OnlyOnRanToCompletion);
 
     private static void TryDelete(string path)
     {

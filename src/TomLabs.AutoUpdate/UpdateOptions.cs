@@ -56,10 +56,14 @@ public sealed class UpdateOptions
     /// <summary>Where downloads are kept; defaults to %LOCALAPPDATA%\{AppName}\updates.</summary>
     public string? DownloadDirectory { get; set; }
 
-    /// <summary>Exits the current process after the new executable has been launched; defaults to <see cref="Environment.Exit"/>.</summary>
+    /// <summary>
+    /// Exits the current process after an update has launched the new executable; defaults to <see cref="Environment.Exit"/>.
+    /// A rollback does not call it: that happens inside <see cref="Updater.Start"/>, before the app is up, and always
+    /// ends with <see cref="Environment.Exit"/>.
+    /// </summary>
     public Action? ExitApplication { get; set; }
 
-    /// <summary>Extra command line passed to the relaunched executable, after the built-in <c>--updated</c> flag.</summary>
+    /// <summary>Extra command line passed to the relaunched executable, after the built-in <c>--updated</c> flag; used by updates and rollbacks.</summary>
     public string? RelaunchArguments { get; set; }
 
     /// <summary>Diagnostics sink; hook it to the app's logger.</summary>
