@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 
@@ -37,6 +39,12 @@ public sealed class Updater : IDisposable
     public bool RolledBack => false;
 
     private bool _healthy;
+
+    /// <summary>
+    /// A process that ends sooner than this after <see cref="Start"/> ended by itself: nobody opens an app and closes
+    /// it that fast. Such a start counts as failed even with exit code 0.
+    /// </summary>
+    private static readonly TimeSpan ShortestNormalRun = TimeSpan.FromSeconds(5);
 
     /// <summary>How soon the updater looks again while the only thing in its way is another instance that is exiting.</summary>
     private static readonly TimeSpan OtherInstanceRetryInterval = TimeSpan.FromSeconds(30);
@@ -150,9 +158,9 @@ public sealed class Updater : IDisposable
     private string StartMarkerPath => Path.Combine(DownloadDirectory, "starting.marker");
 
     /// <summary>
-    /// A marker is written while a freshly updated build starts and removed by <see cref="MarkHealthy"/>.
-    /// Finding it at the next launch means the previous start never got that far: restore the backup, start it and
-    /// end this process.
+    /// A marker is written while a freshly updated build starts and removed by <see cref="MarkHealthy"/>, or when the
+    /// app is closed normally before that. Finding it at the next launch, with the process that wrote it gone, means
+    /// that the previous start failed: restore the backup, start it and end this process.
     /// </summary>
     private void RollBackFailedStart()
     {
@@ -168,7 +176,10 @@ public sealed class Updater : IDisposable
                 return;
             }
 
-            if (File.Exists(StartMarkerPath) && _options.RollbackOnFailedStart)
+            var starting = _options.RollbackOnFailedStart && IsMarkedInstanceRunning();
+            if (starting)
+                Log("Another instance of this build is still starting; no reason to roll back.");
+            else if (File.Exists(StartMarkerPath) && _options.RollbackOnFailedStart)
             {
                 Log("The previous start of this build did not complete; restoring the previous version.");
                 TryDelete(StartMarkerPath);
@@ -176,8 +187,10 @@ public sealed class Updater : IDisposable
                 RelaunchAndExit();
             }
 
-            Directory.CreateDirectory(DownloadDirectory);
-            File.WriteAllText(StartMarkerPath, Build.Version.ToString());
+            // The marker stays with the instance that wrote it: if that one fails, the next launch has to know.
+            if (!starting)
+                WriteStartMarker();
+            ForgetStartOnNormalExit();
             MarkHealthyLater();
         }
         catch (Exception ex)
@@ -205,6 +218,54 @@ public sealed class Updater : IDisposable
         {
             Environment.Exit(0);
         }
+    }
+
+    /// <summary>The marker names its process: the version, the process ID and the start time, a line each.</summary>
+    private void WriteStartMarker()
+    {
+        using var me = Process.GetCurrentProcess();
+        Directory.CreateDirectory(DownloadDirectory);
+        File.WriteAllLines(StartMarkerPath,
+        [
+            Build.Version.ToString(),
+            me.Id.ToString(CultureInfo.InvariantCulture),
+            me.StartTime.ToFileTimeUtc().ToString(CultureInfo.InvariantCulture),
+        ]);
+    }
+
+    /// <summary>True when the process that wrote the marker is alive. Windows reuses process IDs, hence the start time.</summary>
+    private bool IsMarkedInstanceRunning()
+    {
+        try
+        {
+            if (!File.Exists(StartMarkerPath)) return false;
+            var lines = File.ReadAllLines(StartMarkerPath);
+            if (lines.Length < 3
+                || !int.TryParse(lines[1], CultureInfo.InvariantCulture, out var id)
+                || !long.TryParse(lines[2], CultureInfo.InvariantCulture, out var started))
+                return false; // written by a version before 0.3.4
+
+            using var process = Process.GetProcessById(id);
+            return process.StartTime.ToFileTimeUtc() == started && !process.HasExited;
+        }
+        catch
+        {
+            return false; // gone, or not ours to look at
+        }
+    }
+
+    /// <summary>
+    /// Closing the app before it counts as healthy is no failed start. A crash does not raise the event, a caught
+    /// one ends with an exit code, and a build that gives up at once does not last <see cref="ShortestNormalRun"/>.
+    /// </summary>
+    private void ForgetStartOnNormalExit()
+    {
+        var running = Stopwatch.StartNew();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            if (!_healthy && Environment.ExitCode == 0 && running.Elapsed >= ShortestNormalRun)
+                TryDelete(StartMarkerPath);
+        };
     }
 
     private void MarkHealthyLater() =>
@@ -405,8 +466,12 @@ public sealed class Updater : IDisposable
     public bool ApplyAndRestart()
     {
         if (State != UpdateState.ReadyToInstall || _downloadedExecutable is null) return false;
+        var healthy = _healthy;
         try
         {
+            // A build that gets this far works, and from here on the marker belongs to the one that replaces it.
+            _healthy = true;
+            TryDelete(StartMarkerPath);
             Log($"Applying {Available?.Version} from {_downloadedExecutable}");
             UpdateApplier.Apply(Build.ExecutablePath, _downloadedExecutable, _options.RelaunchArguments);
             (_options.ExitApplication ?? (() => Environment.Exit(0)))();
@@ -414,6 +479,7 @@ public sealed class Updater : IDisposable
         }
         catch (Exception ex)
         {
+            _healthy = healthy; // MarkHealthy still has the files of the last update to remove
             Fail("Installing the update failed", ex);
             return false;
         }

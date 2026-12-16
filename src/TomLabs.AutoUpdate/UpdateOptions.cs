@@ -47,7 +47,7 @@ public sealed class UpdateOptions
     /// </summary>
     public bool RollbackOnFailedStart { get; set; } = true;
 
-    /// <summary>If the app never calls <see cref="Updater.MarkHealthy"/>, the start counts as healthy after this long.</summary>
+    /// <summary>If the app never calls <see cref="Updater.MarkHealthy"/>, the start counts as healthy after this long, or when the app is closed normally before that.</summary>
     public TimeSpan HealthyAfter { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>Override the build info (tests, or an app whose entry assembly is not the versioned one).</summary>

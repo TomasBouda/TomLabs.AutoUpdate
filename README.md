@@ -16,8 +16,8 @@ Self-update for portable .NET desktop apps — no installer, no helper process.
 Both packages are on nuget.org:
 
 ```xml
-<PackageReference Include="TomLabs.AutoUpdate.Avalonia" Version="0.3.3" />  <!-- banner + library -->
-<PackageReference Include="TomLabs.AutoUpdate" Version="0.3.3" />           <!-- library only, no UI -->
+<PackageReference Include="TomLabs.AutoUpdate.Avalonia" Version="0.3.4" />  <!-- banner + library -->
+<PackageReference Include="TomLabs.AutoUpdate" Version="0.3.4" />           <!-- library only, no UI -->
 ```
 
 ```csharp
@@ -96,6 +96,10 @@ The previous executable stays as `App.exe.old` until the new build reports a hea
 `Updater.Current?.MarkHealthy()` once the main window is up (or it is assumed after 60 s). If the new
 build dies before that, the next launch restores the previous version, starts it and ends. The failed build
 stays as `App.exe.broken` until the restored version reports a healthy start.
+
+Dying means a crash, a killed process, an exit code other than 0, or an end within five seconds of
+`Updater.Start`. Closing the app normally after that is a healthy start too, and while the first instance is
+still starting, another one does not roll anything back.
 
 Both an update and a rollback start the other version with `--updated` while the current process is still
 closing. An app with a single-instance guard has to wait for that process when it sees the argument

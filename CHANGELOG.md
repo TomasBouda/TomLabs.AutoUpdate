@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.4 — 2026-12-16
+
+### Bug fixes
+
+- An updated app that was closed within a minute and opened again was replaced by the previous version, unless it calls `MarkHealthy()`. Closing it normally no longer counts as a failed start. A crash, a killed process, an exit code other than 0 and an end within five seconds still do.
+- Opening a second instance within that minute rolled the update back under the running first one.
+- Installing the next update within that minute could roll it back at once.
+
 ## 0.3.3 — 2026-12-16
 
 ### Changes
